@@ -11,7 +11,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "dist": "npm run build && electron-builder"
+    "build:npm-list-cache": "node --input-type=module -e \"import { spawnSync } from 'node:child_process'; import { writeFileSync } from 'node:fs'; const args = ['list', '-a', '--include', 'prod', '--include', 'optional', '--omit', 'dev', '--json', '--long', '--loglevel=error']; const npmExecPath = process.env.npm_execpath; const result = npmExecPath ? spawnSync(process.execPath, [npmExecPath, ...args], { encoding: 'utf8' }) : spawnSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', args, { encoding: 'utf8' }); writeFileSync('npm-list-cache.json', result.stdout ?? ''); if (!(result.stdout ?? '').trim()) { process.stderr.write(result.stderr || 'Failed to generate npm-list-cache.json\\n'); process.exit(result.status ?? 1); }\"",
+    "dist": "npm run build && npm run build:npm-list-cache && electron-builder"
   },
   "build": {
     "appId": "com.kvsupport.app",
