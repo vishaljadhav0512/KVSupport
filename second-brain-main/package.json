@@ -21,13 +21,6 @@
     "directories": {
       "output": "dist-installers"
     },
-    "files": [
-      "dist/**/*",
-      "dist-electron/**/*",
-      "public/**/*",
-      "node_modules/**/*",
-      "!node_modules/.cache"
-    ],
     "win": {
       "target": "nsis",
       "icon": "build/icon.png"
@@ -41,8 +34,6 @@
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.1",
-    "@xenova/transformers": "^2.17.2",
-    "dotenv": "^17.4.2",
     "jimp": "^1.6.1",
     "lucide-react": "^1.21.0",
     "openai": "^6.44.0",
