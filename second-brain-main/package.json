@@ -16,9 +16,18 @@
   "build": {
     "appId": "com.kvsupport.app",
     "productName": "KV Support",
+    "npmRebuild": false,
+    "buildDependenciesFromSource": false,
     "directories": {
       "output": "dist-installers"
     },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "public/**/*",
+      "node_modules/**/*",
+      "!node_modules/.cache"
+    ],
     "win": {
       "target": "nsis",
       "icon": "build/icon.png"
