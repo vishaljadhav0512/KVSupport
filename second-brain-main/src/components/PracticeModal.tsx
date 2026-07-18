@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { X, Upload, Mic, MicOff, FileAudio, Loader2 } from 'lucide-react';
 import { generateInterviewSuggestions, type AIProvider } from '../services/lmstudio';
 import { CANDIDATE_PROFILE } from '../data/candidateProfile';
+import { validateTranscript } from '../services/transcriptValidation';
 
 interface Props {
   isOpen: boolean;
@@ -38,7 +39,6 @@ export const PracticeModal: React.FC<Props> = ({ isOpen, onClose, apiKey, provid
     formData.append('model', 'whisper-large-v3');
     formData.append('language', 'en');
     formData.append('response_format', 'json');
-    formData.append('prompt', 'This is a job interview practice session. Transcribe accurately in English.');
 
     const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
       method: 'POST',
@@ -126,8 +126,9 @@ export const PracticeModal: React.FC<Props> = ({ isOpen, onClose, apiKey, provid
     setResult(null);
     try {
       const transcript = await transcribeBlob(blob);
-      if (!transcript) { setError('No speech detected in audio.'); return; }
-      const analysis = await analyzeTranscript(transcript);
+      const validation = validateTranscript(transcript, { lowConfidence: blob.size < 12000 });
+      if (!validation.isValid) { setError('No clear speech detected in audio.'); return; }
+      const analysis = await analyzeTranscript(validation.cleanedText);
       setResult(analysis);
     } catch (err: any) {
       setError(err.message || 'Processing failed.');

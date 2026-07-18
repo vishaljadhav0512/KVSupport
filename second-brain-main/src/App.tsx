@@ -7,6 +7,7 @@ import { PracticeModal } from './components/PracticeModal';
 import { OnboardingScreen } from './components/OnboardingScreen';
 import { EN } from './data/i18n';
 import { CANDIDATE_PROFILE } from './data/candidateProfile';
+import { validateTranscript } from './services/transcriptValidation';
 
 // Minimal markdown renderer — no extra dependency
 function renderMarkdown(text: string) {
@@ -158,8 +159,10 @@ function App() {
 
   const handleTranscript = useCallback((text: string, isFinal: boolean) => {
     if (!isFinal) return;
-    setInputText(text);
-    setTimeout(() => sendMessageRef.current(text), 0);
+    const validation = validateTranscript(text);
+    if (!validation.isValid) return;
+    setInputText(validation.cleanedText);
+    setTimeout(() => sendMessageRef.current(validation.cleanedText), 0);
   }, []);
 
   const { isRecording, startRecording, stopRecording, errorMsg, debugLog, devices } =

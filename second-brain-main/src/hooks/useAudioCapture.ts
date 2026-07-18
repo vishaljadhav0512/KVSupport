@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { validateTranscript } from '../services/transcriptValidation';
 
 export const useAudioCapture = (
   onTranscript: (text: string, isFinal: boolean) => void,
@@ -17,6 +18,7 @@ export const useAudioCapture = (
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const dataArrayRef = useRef<Uint8Array | null>(null);
+  const timeDataArrayRef = useRef<Uint8Array | null>(null);
 
   // Load available audio input devices once
   useEffect(() => {
@@ -38,7 +40,6 @@ export const useAudioCapture = (
       formData.append('model', 'whisper-large-v3');
       formData.append('language', 'en');
       formData.append('temperature', '0.0');
-      formData.append('prompt', 'This is a corporate job interview. Transcribe accurately in English.');
       formData.append('response_format', 'json');
 
       const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
@@ -57,12 +58,13 @@ export const useAudioCapture = (
 
       const hallucinations = ['thank you', 'thanks for watching', 'subscribe', 'bye', 'amen', 'youtube'];
       const isHallucination = text && text.length < 50 && hallucinations.some(h => text.toLowerCase().includes(h));
+      const validation = validateTranscript(text, { lowConfidence: blob.size < 12000 });
 
-      if (text && text.length > 2 && !isHallucination) {
-        setDebugLog(`Transcribed: ${text.substring(0, 40)}...`);
-        onTranscript(text, true);
+      if (text && text.length > 2 && !isHallucination && validation.isValid) {
+        setDebugLog(`Transcribed: ${validation.cleanedText.substring(0, 40)}...`);
+        onTranscript(validation.cleanedText, true);
       } else {
-        setDebugLog(isHallucination ? 'Hallucination blocked.' : 'No speech detected.');
+        setDebugLog(isHallucination ? 'Hallucination blocked.' : `Transcript discarded: ${validation.reason || 'no speech detected'}.`);
       }
     } catch (err: any) {
       console.error('Groq error:', err);
@@ -99,6 +101,7 @@ export const useAudioCapture = (
       source.connect(analyser);
       analyserRef.current = analyser;
       dataArrayRef.current = new Uint8Array(analyser.frequencyBinCount);
+      timeDataArrayRef.current = new Uint8Array(analyser.fftSize);
 
       setDebugLog('Recording started');
       setIsRecording(true);
@@ -114,20 +117,36 @@ export const useAudioCapture = (
         let hasVoice = false;
         let silenceCount = 0;
         let recordingTime = 0;
+        let speechMs = 0;
 
         const checkVolume = setInterval(() => {
           recordingTime += 100;
-          if (analyserRef.current && dataArrayRef.current) {
+          if (analyserRef.current && dataArrayRef.current && timeDataArrayRef.current) {
             analyserRef.current.getByteFrequencyData(dataArrayRef.current as any);
+            analyserRef.current.getByteTimeDomainData(timeDataArrayRef.current as any);
             let sum = 0;
             for (let i = 0; i < dataArrayRef.current.length; i++) sum += dataArrayRef.current[i];
             const avg = sum / dataArrayRef.current.length;
-            if (avg > 15) { hasVoice = true; silenceCount = 0; }
-            else silenceCount += 100;
+            let squareSum = 0;
+            for (let i = 0; i < timeDataArrayRef.current.length; i++) {
+              const centered = (timeDataArrayRef.current[i] - 128) / 128;
+              squareSum += centered * centered;
+            }
+            const rms = Math.sqrt(squareSum / timeDataArrayRef.current.length);
+            const isSpeechFrame = avg > 14 && rms > 0.02;
+
+            if (isSpeechFrame) {
+              speechMs += 100;
+              silenceCount = 0;
+              if (!hasVoice && speechMs >= 300) hasVoice = true;
+            } else {
+              silenceCount += 100;
+              if (!hasVoice) speechMs = 0;
+            }
           }
-          // Cut on 500ms silence after speech, 6s hard limit, or 2s pure silence
+
           const shouldCut =
-            (hasVoice && silenceCount >= 500 && recordingTime >= 800) ||
+            (hasVoice && silenceCount >= 700 && recordingTime >= 900) ||
             recordingTime >= 6000 ||
             (!hasVoice && silenceCount >= 2000);
 
