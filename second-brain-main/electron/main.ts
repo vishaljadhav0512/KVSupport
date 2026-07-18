@@ -1,6 +1,8 @@
-import { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage, shell } from 'electron'
+import { createRequire } from 'node:module'
+import { app, BrowserWindow, ipcMain, session, Tray, Menu, nativeImage, shell, desktopCapturer, clipboard, globalShortcut, screen } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import fs from 'node:fs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -9,11 +11,10 @@ process.env.VITE_PUBLIC = app.isPackaged ? process.env.DIST : path.join(process.
 
 let win: BrowserWindow | null
 let tray: Tray | null = null
+let overlayWin: BrowserWindow | null = null
+let ocrRunning = false
 
 const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
-
-// Persist opacity across launches via a simple JSON store next to the app
-import fs from 'node:fs'
 
 const storePath = () => path.join(app.getPath('userData'), 'kv-prefs.json')
 
@@ -31,12 +32,148 @@ function savePrefs(prefs: Prefs) {
   try { fs.writeFileSync(storePath(), JSON.stringify(prefs)) } catch { }
 }
 
+// ── OCR ──────────────────────────────────────────────────────────────────────
+
+function openOverlay() {
+  if (overlayWin) return
+  const { width, height } = screen.getPrimaryDisplay().bounds
+
+  overlayWin = new BrowserWindow({
+    width, height,
+    x: 0, y: 0,
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    focusable: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.mjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  })
+
+  overlayWin.setAlwaysOnTop(true, 'screen-saver')
+  overlayWin.loadFile(path.join(process.env.VITE_PUBLIC!, 'overlay.html'))
+  overlayWin.focus()
+  overlayWin.on('closed', () => { overlayWin = null })
+}
+
+function closeOverlay() {
+  if (overlayWin) { overlayWin.destroy(); overlayWin = null }
+}
+
+const _require = createRequire(import.meta.url)
+
+// Preprocess image for better OCR: grayscale + contrast + threshold
+async function preprocessImage(inputPath: string, outputPath: string): Promise<void> {
+  const Jimp = _require('jimp')
+  // jimp v1 uses Jimp.read, older uses jimp directly
+  const jimpInstance = Jimp.Jimp ?? Jimp
+  const img = await jimpInstance.read(inputPath)
+  img
+    .greyscale()
+    .contrast(0.3)
+    .threshold({ max: 180 })
+  await img.write(outputPath)
+}
+
+async function runOCR(rect: { x: number; y: number; w: number; h: number }) {
+  closeOverlay()
+  await new Promise(r => setTimeout(r, 120))
+
+  const display = screen.getPrimaryDisplay()
+  const dpr = display.scaleFactor ?? 1
+  // Capture at native physical resolution so crop coords are accurate
+  const physW = Math.round(display.bounds.width * dpr)
+  const physH = Math.round(display.bounds.height * dpr)
+
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: physW, height: physH },
+  })
+
+  const source = sources[0]
+  if (!source) { win?.webContents.send('ocr-result', { error: 'Screen capture failed.' }); return }
+
+  // rect is in logical (CSS) pixels — scale to physical pixels for crop
+  const cx = Math.round(rect.x * dpr)
+  const cy = Math.round(rect.y * dpr)
+  const cw = Math.round(rect.w * dpr)
+  const ch = Math.round(rect.h * dpr)
+
+  console.log(`[OCR] logical rect: ${JSON.stringify(rect)} | dpr: ${dpr} | physical crop: ${cx},${cy} ${cw}x${ch} | capture: ${physW}x${physH}`)
+
+  const cropped = source.thumbnail.crop({ x: cx, y: cy, width: cw, height: ch })
+  const tmpPath = path.join(app.getPath('temp'), 'kv-ocr-tmp.png')
+  const tmpProcessed = path.join(app.getPath('temp'), 'kv-ocr-processed.png')
+  fs.writeFileSync(tmpPath, cropped.toPNG())
+  console.log(`[OCR] saved capture to: ${tmpPath}`)  // DEBUG: open this file to verify crop
+
+  const { createWorker } = _require('tesseract.js')
+
+  const doOCR = async (imagePath: string) => {
+    const worker = await createWorker('eng', 1, {
+      logger: (m: any) => { if (m.status === 'recognizing text') {} },
+    })
+    // PSM 6 = assume uniform block of text (best for code + prose)
+    await worker.setParameters({
+      tessedit_pageseg_mode: '6',
+      preserve_interword_spaces: '1',
+    })
+    const { data } = await worker.recognize(imagePath)
+    await worker.terminate()
+    console.log(`[OCR] confidence: ${data.confidence?.toFixed(1)} | text preview: ${data.text?.slice(0, 80).replace(/\n/g, '↵')}`)
+    return data
+  }
+
+  try {
+    let data = await doOCR(tmpPath)
+    const confidence: number = data.confidence ?? 0
+
+    // Low confidence — retry with preprocessed image
+    if (confidence < 60) {
+      try {
+        await preprocessImage(tmpPath, tmpProcessed)
+        const retryData = await doOCR(tmpProcessed)
+        if (retryData.confidence > confidence) data = retryData
+      } catch { /* preprocessing failed, keep original result */ }
+    }
+
+    // Cleanup temp files
+    try { fs.unlinkSync(tmpPath) } catch { }
+    try { fs.unlinkSync(tmpProcessed) } catch { }
+
+    const text = data.text
+      // Normalise line endings, strip trailing whitespace per line, preserve indentation
+      .split('\n').map((l: string) => l.trimEnd()).join('\n')
+      // Remove leading/trailing blank lines only
+      .replace(/^\n+|\n+$/g, '')
+
+    if (!text || data.confidence < 20) {
+      win?.webContents.send('ocr-result', { text: '' })
+      return
+    }
+
+    clipboard.writeText(text)
+    win?.webContents.send('ocr-result', { text })
+  } catch (err: any) {
+    try { fs.unlinkSync(tmpPath) } catch { }
+    try { fs.unlinkSync(tmpProcessed) } catch { }
+    win?.webContents.send('ocr-result', { error: err.message || 'OCR failed.' })
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 function createWindow() {
   const prefs = loadPrefs()
   const { bounds, maximized = true, opacity = 0.9 } = prefs
 
   win = new BrowserWindow({
-    icon: path.join(process.env.VITE_PUBLIC, 'icon.png'),
+    icon: path.join(process.env.VITE_PUBLIC!, 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.mjs'),
       contextIsolation: true,
@@ -58,7 +195,6 @@ function createWindow() {
 
   if (maximized) win.maximize()
 
-  // Save bounds on move/resize (debounced)
   let boundsTimer: ReturnType<typeof setTimeout> | null = null
   const saveBounds = () => {
     if (boundsTimer) clearTimeout(boundsTimer)
@@ -72,10 +208,8 @@ function createWindow() {
   win.on('resize', saveBounds)
   win.on('move', saveBounds)
 
-  // Close button hides the window instead of quitting
-  // Actual quit is via the in-app X button (quit-app IPC) or tray menu
   win.on('close', (e) => {
-    if (!app.isQuitting) {
+    if (!(app as any).isQuitting) {
       e.preventDefault()
       win?.hide()
     }
@@ -91,6 +225,15 @@ function createWindow() {
     savePrefs({ ...current, opacity: clamped })
   })
 
+  // OCR IPC
+  ipcMain.on('ocr-start', () => openOverlay())
+  ipcMain.on('ocr-region-selected', (_event, rect) => {
+    if (ocrRunning) return
+    ocrRunning = true
+    runOCR(rect).finally(() => { ocrRunning = false })
+  })
+  ipcMain.on('ocr-cancelled', () => closeOverlay())
+
   win.setContentProtection(true)
 
   win.webContents.on('did-finish-load', () => {
@@ -100,7 +243,7 @@ function createWindow() {
   if (VITE_DEV_SERVER_URL) {
     win.loadURL(VITE_DEV_SERVER_URL)
   } else {
-    win.loadFile(path.join(process.env.DIST, 'index.html'))
+    win.loadFile(path.join(process.env.DIST!, 'index.html'))
   }
 }
 
@@ -125,7 +268,10 @@ app.whenReady().then(() => {
 
   createWindow()
 
-  const iconPath = path.join(process.env.VITE_PUBLIC, 'icon.png')
+  // Global shortcut Ctrl+Shift+X
+  globalShortcut.register('CommandOrControl+Shift+X', () => openOverlay())
+
+  const iconPath = path.join(process.env.VITE_PUBLIC!, 'icon.png')
   const trayIcon = nativeImage.createFromPath(iconPath)
   tray = new Tray(trayIcon)
 
@@ -143,4 +289,8 @@ app.whenReady().then(() => {
     if (win?.isVisible()) win.hide()
     else win?.show()
   })
+})
+
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll()
 })

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Mic, MicOff, Settings, X, Minus, Send, Bot, User, FlaskConical, Eye, EyeOff, RotateCcw } from 'lucide-react';
+import { Mic, MicOff, Settings, X, Minus, Send, Bot, User, FlaskConical, Eye, EyeOff, RotateCcw, ScanText } from 'lucide-react';
 import { useAudioCapture } from './hooks/useAudioCapture';
 import { generateInterviewSuggestions, type AIProvider, type HistoryEntry } from './services/lmstudio';
 import { SettingsModal } from './components/SettingsModal';
@@ -115,6 +115,8 @@ function App() {
   const [transparencyOn, setTransparencyOn] = useState(() =>
     localStorage.getItem('kv_transparency') !== 'off'
   );
+  const [toast, setToast] = useState<string | null>(null);
+  const isOcrRunning = useRef(false);
 
   const ipc = (window as any).ipcRenderer;
 
@@ -124,6 +126,25 @@ function App() {
     const on = localStorage.getItem('kv_transparency') !== 'off';
     ipc?.send('set-opacity', on ? opacity : 1);
   }, []);
+
+  // OCR result handler
+  useEffect(() => {
+    const handler = (_: any, result: { text?: string; error?: string }) => {
+      isOcrRunning.current = false;
+      if (result.error) { showToast(result.error); return; }
+      if (!result.text) { showToast('No text found.'); return; }
+      showToast('Text copied to clipboard.');
+      setInputText(prev => prev ? prev + '\n' + result.text! : result.text!);
+    };
+    // on() now returns the wrapped listener — store it for exact off() removal
+    const wrapped = ipc?.on('ocr-result', handler);
+    return () => { ipc?.off('ocr-result', wrapped); };
+  }, []);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3000);
+  };
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -235,6 +256,12 @@ function App() {
         <div className="flex items-center gap-1">
           <button onClick={handleNewChat} className="p-1.5 hover:bg-slate-700 rounded-md transition-colors" title="New conversation">
             <RotateCcw className="w-4 h-4 text-slate-400" />
+          </button>
+          <button
+            onClick={() => { if (isOcrRunning.current) return; isOcrRunning.current = true; ipc?.send('ocr-start'); }}
+            disabled={isOcrRunning.current}
+            className="p-1.5 hover:bg-slate-700 rounded-md transition-colors disabled:opacity-40" title="Capture Text (Ctrl+Shift+X)">
+            <ScanText className="w-4 h-4 text-slate-400" />
           </button>
           <button onClick={() => setIsPracticeOpen(true)} className="p-1.5 hover:bg-slate-700 rounded-md transition-colors" title="Practice Session">
             <FlaskConical className="w-4 h-4 text-slate-400" />
@@ -365,6 +392,13 @@ function App() {
 
       <SettingsModal isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} />
       <PracticeModal isOpen={isPracticeOpen} onClose={() => setIsPracticeOpen(false)} apiKey={apiKey} provider={provider} />
+
+      {/* Toast */}
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-slate-700 border border-slate-600 text-slate-100 text-xs px-4 py-2 rounded-lg shadow-lg animate-fade-in">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

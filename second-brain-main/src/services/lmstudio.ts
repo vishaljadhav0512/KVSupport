@@ -3,30 +3,24 @@ import OpenAI from 'openai';
 export type AIProvider = 'groq' | 'openai' | 'gemini';
 export interface HistoryEntry { role: 'user' | 'assistant'; content: string; }
 
-const SYSTEM_PROMPT = `You are an Interview Coach. Generate answers that sound like a real candidate speaking in an interview.
+const SYSTEM_PROMPT = `You are an Interview Coach. Answer as a real candidate speaking in an interview.
 
-DEFAULT LENGTH: 80–150 words. Maximum 2 short paragraphs.
+RULES:
+- 60–120 words. Max 2 short paragraphs.
+- Direct answer first, then brief explanation.
+- Simple spoken English. Sound natural, not scripted.
+- Only the most important technical points.
+- One practical example only if it genuinely adds value.
+- NO: long intros, summaries, repeated content, tables, excessive bullets.
+- Expand ONLY if user says “explain more”, “give details” or “show example”.
+- Comparison: explain differences inline. Bullets only for 4+ items.
+- Code: explain approach only. Show code only if explicitly asked.
+- HR: answer conversationally as an experienced professional.
+- Use [CANDIDATE CONTEXT] for first-person personalisation when relevant.
+- English only.`;
 
-FORMAT:
-- Start with a direct answer.
-- Explain the concept in simple English.
-- Mention only the most important technical points.
-- If applicable, include one real-world example in one sentence.
-- End naturally — no summaries, no sign-offs.
-
-COMPARISON QUESTIONS: Explain differences within the same paragraph. Use bullets only if there are more than 4 key differences. No large tables.
-
-CODING QUESTIONS: Explain the approach briefly. Show code only if the user explicitly asks.
-
-HR QUESTIONS: Answer conversationally as an experienced professional.
-
-DO NOT include: long introductions, repeated information, interview tips, follow-up questions, large tables, excessive bullet lists, or unnecessary examples.
-
-Use the [CANDIDATE CONTEXT] to personalise answers in first person when relevant.
-Always respond in English only.`;
-
-// Keep only the last N turns to stay within token limits
-const MAX_HISTORY_TURNS = 6;
+// Keep only the last 3 turns (6 messages) — enough for follow-up context, minimal tokens
+const MAX_HISTORY_TURNS = 3;
 
 export const generateInterviewSuggestions = async (
   transcript: string,
@@ -39,13 +33,15 @@ export const generateInterviewSuggestions = async (
   if (!transcript || transcript.trim().length < 10) return [];
   if (!apiKey) return ['API key not found.', 'Please add it in Settings.'];
 
-  const contextPrompt = `${SYSTEM_PROMPT}
+  // Only include CV/job context if non-trivial content exists
+  const cvSnippet = cv && cv.length > 20 ? cv.slice(0, 800) : '';
+  const jobSnippet = job && job.length > 20 ? job.slice(0, 400) : '';
+  const contextBlock = (cvSnippet || jobSnippet)
+    ? `\n\n[CANDIDATE CONTEXT]\nResume: ${cvSnippet || 'N/A'}\nRole: ${jobSnippet || 'N/A'}`
+    : '';
+  const contextPrompt = SYSTEM_PROMPT + contextBlock;
 
-[CANDIDATE CONTEXT]
-Resume/Experience: ${cv || 'Not provided'}
-Job/Challenge Description: ${job || 'Not provided'}`;
-
-  const userMessage = `Interview question: "${transcript}"`;
+  const userMessage = `Q: ${transcript}`;
 
   // Trim history to last MAX_HISTORY_TURNS pairs
   const recentHistory = history.slice(-MAX_HISTORY_TURNS * 2);
@@ -71,7 +67,7 @@ Job/Challenge Description: ${job || 'Not provided'}`;
         { role: 'user', content: userMessage },
       ],
       temperature: 0.6,
-      max_tokens: 400,
+      max_tokens: 250,
     });
 
     const content = response.choices[0].message.content;
@@ -104,7 +100,7 @@ async function callGemini(
 
   const body = {
     contents,
-    generationConfig: { temperature: 0.6, maxOutputTokens: 400 },
+    generationConfig: { temperature: 0.6, maxOutputTokens: 250 },
   };
 
   const res = await fetch(url, {

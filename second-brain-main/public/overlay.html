@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { width: 100vw; height: 100vh; cursor: crosshair; overflow: hidden; background: rgba(0,0,0,0.01); }
+  #sel {
+    position: fixed;
+    border: 2px solid #3b82f6;
+    background: rgba(59,130,246,0.15);
+    display: none;
+    pointer-events: none;
+  }
+  #hint {
+    position: fixed;
+    top: 12px; left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0,0,0,0.75);
+    color: #fff;
+    font: 13px/1.4 system-ui, sans-serif;
+    padding: 6px 14px;
+    border-radius: 6px;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="hint">Drag to select a region &nbsp;·&nbsp; Esc to cancel</div>
+<div id="sel"></div>
+<script>
+  const sel = document.getElementById('sel');
+  let sx = 0, sy = 0, dragging = false;
+
+  document.addEventListener('mousedown', e => {
+    sx = e.clientX; sy = e.clientY;
+    dragging = true;
+    sel.style.display = 'block';
+    sel.style.left = sx + 'px'; sel.style.top = sy + 'px';
+    sel.style.width = '0'; sel.style.height = '0';
+  });
+
+  document.addEventListener('mousemove', e => {
+    if (!dragging) return;
+    const x = Math.min(e.clientX, sx), y = Math.min(e.clientY, sy);
+    const w = Math.abs(e.clientX - sx), h = Math.abs(e.clientY - sy);
+    sel.style.left = x + 'px'; sel.style.top = y + 'px';
+    sel.style.width = w + 'px'; sel.style.height = h + 'px';
+  });
+
+  document.addEventListener('mouseup', e => {
+    if (!dragging) return;
+    dragging = false;
+    const x = Math.min(e.clientX, sx), y = Math.min(e.clientY, sy);
+    const w = Math.abs(e.clientX - sx), h = Math.abs(e.clientY - sy);
+    if (w < 8 || h < 8) { window.close(); return; }
+    // Send raw CSS (logical) pixel coords — main process handles DPI scaling
+    window.electronOCR.capture({ x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) });
+  });
+
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') window.electronOCR.cancel();
+  });
+</script>
+</body>
+</html>
