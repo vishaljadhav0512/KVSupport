@@ -4,6 +4,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
 
+// Must be called before app is ready — prevents "Electron" label in Task Manager Apps
+if (process.platform === 'win32') app.setAppUserModelId('com.kvsupport.app')
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 process.env.DIST = path.join(__dirname, '../dist')
@@ -84,6 +87,10 @@ async function runOCR(rect: { x: number; y: number; w: number; h: number }) {
   closeOverlay()
   await new Promise(r => setTimeout(r, 120))
 
+  // Temporarily disable content protection so desktopCapturer gets a real frame
+  win?.setContentProtection(false)
+  await new Promise(r => setTimeout(r, 80))
+
   const display = screen.getPrimaryDisplay()
   const dpr = display.scaleFactor ?? 1
   // Capture at native physical resolution so crop coords are accurate
@@ -96,7 +103,11 @@ async function runOCR(rect: { x: number; y: number; w: number; h: number }) {
   })
 
   const source = sources[0]
-  if (!source) { win?.webContents.send('ocr-result', { error: 'Screen capture failed.' }); return }
+  if (!source) {
+    win?.setContentProtection(true)
+    win?.webContents.send('ocr-result', { error: 'Screen capture failed.' })
+    return
+  }
 
   // rect is in logical (CSS) pixels — scale to physical pixels for crop
   const cx = Math.round(rect.x * dpr)
@@ -163,12 +174,14 @@ async function runOCR(rect: { x: number; y: number; w: number; h: number }) {
     try { fs.unlinkSync(tmpPath) } catch { }
     try { fs.unlinkSync(tmpProcessed) } catch { }
     win?.webContents.send('ocr-result', { error: err.message || 'OCR failed.' })
+  } finally {
+    win?.setContentProtection(true)
   }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 
-function createWindow() {
+async function createWindow() {
   const prefs = loadPrefs()
   const { bounds, maximized = true, opacity = 0.9 } = prefs
 
@@ -233,6 +246,17 @@ function createWindow() {
     runOCR(rect).finally(() => { ocrRunning = false })
   })
   ipcMain.on('ocr-cancelled', () => closeOverlay())
+
+  // WS_EX_TOOLWINDOW removes window from Task Manager Apps section
+  if (process.platform === 'win32') {
+    const hwnd = win.getNativeWindowHandle().readBigInt64LE(0).toString()
+    const { spawn } = await import('node:child_process')
+    const ps = spawn('powershell', [
+      '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command',
+      `Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public class W{[DllImport("user32.dll")]public static extern int GetWindowLong(IntPtr h,int i);[DllImport("user32.dll")]public static extern int SetWindowLong(IntPtr h,int i,int v);}';$h=[IntPtr]${hwnd};[W]::SetWindowLong($h,-20,([W]::GetWindowLong($h,-20) -bor 0x80) -band (-bnot 0x40000))`
+    ], { windowsHide: true })
+    ps.unref()
+  }
 
   win.setContentProtection(true)
 
