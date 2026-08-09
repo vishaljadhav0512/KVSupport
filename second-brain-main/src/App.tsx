@@ -190,15 +190,27 @@ function App() {
     setInputText('');
 
     const userMsg: Message = { id: ++msgId, role: 'user', text: content, timestamp: now() };
-    const typingMsg: Message = { id: ++msgId, role: 'ai', text: '', timestamp: now(), isTyping: true };
+    const typingMsgId = ++msgId;
+    const typingMsg: Message = { id: typingMsgId, role: 'ai', text: '', timestamp: now(), isTyping: true };
 
     setMessages(prev => [...prev, userMsg, typingMsg]);
 
     const cv = localStorage.getItem('secondBrain_cv')?.trim() || CANDIDATE_PROFILE;
     const job = localStorage.getItem('secondBrain_job') || '';
 
+    // Streaming: update bubble token-by-token for Groq/OpenAI
+    let streamedText = '';
+    const isGemini = currentProvider === 'gemini';
+
+    const onStream = isGemini ? undefined : (chunk: string) => {
+      streamedText += chunk;
+      setMessages(prev =>
+        prev.map(m => m.id === typingMsgId ? { ...m, text: streamedText, isTyping: false } : m)
+      );
+    };
+
     const lines = await generateInterviewSuggestions(
-      content, cv, job, currentApiKey, currentProvider, historyRef.current
+      content, cv, job, currentApiKey, currentProvider, historyRef.current, onStream
     );
     const aiText = lines.join('\n') || 'No suggestion generated.';
 
@@ -209,8 +221,9 @@ function App() {
       { role: 'assistant', content: aiText },
     ];
 
+    // Final update — ensures Gemini (non-streaming) and any edge cases are resolved
     setMessages(prev =>
-      prev.map(m => m.id === typingMsg.id ? { ...m, text: aiText, isTyping: false } : m)
+      prev.map(m => m.id === typingMsgId ? { ...m, text: aiText, isTyping: false } : m)
     );
 
     isGeneratingRef.current = false;
@@ -328,7 +341,7 @@ function App() {
                   ? 'bg-blue-600 text-white rounded-tr-sm whitespace-pre-wrap'
                   : 'bg-slate-700 text-slate-100 rounded-tl-sm'
               }`}>
-                {msg.isTyping ? (
+                {msg.isTyping && !msg.text ? (
                   <span className="flex gap-1 items-center py-1">
                     <span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce [animation-delay:0ms]" />
                     <span className="w-1.5 h-1.5 bg-slate-400 rounded-full animate-bounce [animation-delay:150ms]" />
