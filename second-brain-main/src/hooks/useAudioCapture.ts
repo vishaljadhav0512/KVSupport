@@ -13,7 +13,6 @@ export const useAudioCapture = (
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const isTranscribingRef = useRef(false);
   const isRecordingRef = useRef(false);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -69,8 +68,6 @@ export const useAudioCapture = (
     } catch (err: any) {
       console.error('Groq error:', err);
       setDebugLog(`Error: ${err.message}`);
-    } finally {
-      isTranscribingRef.current = false;
     }
   };
 
@@ -162,13 +159,11 @@ export const useAudioCapture = (
         mediaRecorder.onstop = async () => {
           clearInterval(checkVolume);
           const blob = new Blob(audioChunks, { type: 'audio/webm' });
-          if (blob.size > 0 && isRecordingRef.current) {
-            if (!hasVoice) { setDebugLog('Silence detected...'); return; }
-            if (!isTranscribingRef.current) {
-              isTranscribingRef.current = true;
-              setDebugLog('Processing audio...');
-              await sendToGroq(blob);
-            }
+          if (blob.size > 0 && hasVoice) {
+            setDebugLog('Processing audio...');
+            await sendToGroq(blob);
+          } else if (!hasVoice) {
+            setDebugLog('Silence detected...');
           }
         };
 

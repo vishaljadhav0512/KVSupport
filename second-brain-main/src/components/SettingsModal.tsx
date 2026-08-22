@@ -9,9 +9,9 @@ interface Props {
 }
 
 const PROVIDERS: { id: AIProvider; label: string; placeholder: string }[] = [
-  { id: 'groq', label: 'Groq (Llama-3, free)', placeholder: 'gsk_...' },
+  { id: 'groq', label: 'Groq (Compound Mini)', placeholder: 'gsk_...' },
   { id: 'openai', label: 'OpenAI (GPT-4o mini)', placeholder: 'sk-...' },
-  { id: 'gemini', label: 'Google Gemini (1.5 Flash)', placeholder: 'AIza...' },
+  { id: 'gemini', label: 'Google Gemini (2.5 Flash Lite)', placeholder: 'AIza...' },
 ];
 
 const ipc = (window as any).ipcRenderer;
@@ -28,8 +28,9 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, onClose }) => {
     if (isOpen) {
       setCvText(localStorage.getItem('secondBrain_cv') || '');
       setJobText(localStorage.getItem('secondBrain_job') || '');
-      setApiKey(localStorage.getItem('secondBrain_groq') || import.meta.env.VITE_GROQ_API_KEY || '');
-      setProvider((localStorage.getItem('kv_provider') || 'groq') as AIProvider);
+      const p = (localStorage.getItem('kv_provider') || 'groq') as AIProvider;
+      setProvider(p);
+      setApiKey(localStorage.getItem(`secondBrain_apikey_${p}`) || (p === 'groq' ? import.meta.env.VITE_GROQ_API_KEY || '' : ''));
       const saved = parseFloat(localStorage.getItem('kv_opacity') || '0.9');
       setOpacity(saved);
       setTransparencyOn(localStorage.getItem('kv_transparency') !== 'off');
@@ -53,7 +54,9 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, onClose }) => {
   const handleSave = () => {
     localStorage.setItem('secondBrain_cv', cvText);
     localStorage.setItem('secondBrain_job', jobText);
-    localStorage.setItem('secondBrain_groq', apiKey);
+    localStorage.setItem(`secondBrain_apikey_${provider}`, apiKey);
+    // keep legacy key in sync for groq so onboarding check still works
+    if (provider === 'groq') localStorage.setItem('secondBrain_groq', apiKey);
     localStorage.setItem('kv_provider', provider);
     localStorage.setItem('kv_opacity', String(opacity));
     localStorage.setItem('kv_transparency', transparencyOn ? 'on' : 'off');
@@ -117,7 +120,11 @@ export const SettingsModal: React.FC<Props> = ({ isOpen, onClose }) => {
             <select
               className="w-full bg-slate-900 border border-slate-700 rounded-lg p-3 text-sm text-slate-300 focus:outline-none focus:border-blue-500"
               value={provider}
-              onChange={e => setProvider(e.target.value as AIProvider)}
+              onChange={e => {
+                const p = e.target.value as AIProvider;
+                setProvider(p);
+                setApiKey(localStorage.getItem(`secondBrain_apikey_${p}`) || (p === 'groq' ? import.meta.env.VITE_GROQ_API_KEY || '' : ''));
+              }}
             >
               {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
             </select>

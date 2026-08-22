@@ -152,8 +152,10 @@ function App() {
   const isGeneratingRef = useRef(false);
   const historyRef = useRef<HistoryEntry[]>([]);
 
-  const apiKey = localStorage.getItem('secondBrain_groq') || import.meta.env.VITE_GROQ_API_KEY || '';
   const provider = (localStorage.getItem('kv_provider') || 'groq') as AIProvider;
+  const apiKey = localStorage.getItem(`secondBrain_apikey_${provider}`)
+    || localStorage.getItem('secondBrain_groq')
+    || import.meta.env.VITE_GROQ_API_KEY || '';
 
   const sendMessageRef = useRef<(text?: string) => void>(() => {});
 
@@ -161,8 +163,7 @@ function App() {
     if (!isFinal) return;
     const validation = validateTranscript(text);
     if (!validation.isValid) return;
-    setInputText(validation.cleanedText);
-    setTimeout(() => sendMessageRef.current(validation.cleanedText), 0);
+    setInputText(prev => prev ? prev + ' ' + validation.cleanedText : validation.cleanedText);
   }, []);
 
   const { isRecording, startRecording, stopRecording, errorMsg, debugLog, devices } =
@@ -182,8 +183,9 @@ function App() {
     const content = (text ?? inputText).trim();
     if (!content || isGeneratingRef.current) return;
 
-    const currentApiKey = localStorage.getItem('secondBrain_groq') || import.meta.env.VITE_GROQ_API_KEY || '';
-    const currentProvider = (localStorage.getItem('kv_provider') || 'groq') as AIProvider;
+  const currentProvider = (localStorage.getItem('kv_provider') || 'groq') as AIProvider;
+    const currentApiKey = localStorage.getItem(`secondBrain_apikey_${currentProvider}`)
+      || (currentProvider === 'groq' ? localStorage.getItem('secondBrain_groq') || import.meta.env.VITE_GROQ_API_KEY || '' : '');
 
     isGeneratingRef.current = true;
     setIsGenerating(true);
@@ -198,11 +200,9 @@ function App() {
     const cv = localStorage.getItem('secondBrain_cv')?.trim() || CANDIDATE_PROFILE;
     const job = localStorage.getItem('secondBrain_job') || '';
 
-    // Streaming: update bubble token-by-token for Groq/OpenAI
+    // Streaming: update bubble token-by-token
     let streamedText = '';
-    const isGemini = currentProvider === 'gemini';
-
-    const onStream = isGemini ? undefined : (chunk: string) => {
+    const onStream = (chunk: string) => {
       streamedText += chunk;
       setMessages(prev =>
         prev.map(m => m.id === typingMsgId ? { ...m, text: streamedText, isTyping: false } : m)
@@ -249,10 +249,21 @@ function App() {
     }
   };
 
-  const toggleRecording = () => {
-    if (isRecording) stopRecording();
-    else startRecording();
-  };
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key === '0') {
+        e.preventDefault();
+        if (isRecording) stopRecording(); else startRecording();
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !(e.target instanceof HTMLTextAreaElement)) {
+        e.preventDefault();
+        sendMessageRef.current();
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [startRecording, stopRecording, isRecording]);
 
   const handleClose = () => (window as any).ipcRenderer?.send('quit-app');
   const handleMinimize = () => (window as any).ipcRenderer?.send('hide-app');
@@ -360,7 +371,7 @@ function App() {
         {/* Mic controls row */}
         <div className="flex items-center gap-2 mb-2">
           <button
-            onClick={toggleRecording}
+            onClick={() => { if (isRecording) stopRecording(); else startRecording(); }}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
               isRecording ? 'bg-red-500 text-white hover:bg-red-600' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
             }`}

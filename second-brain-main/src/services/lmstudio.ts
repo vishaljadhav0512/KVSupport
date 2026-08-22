@@ -62,10 +62,21 @@ TELL ME ABOUT YOURSELF:
 Never invent experience, projects, skills, or technologies not present in [CANDIDATE PROFILE].
 Token efficiency means removing wasted words, NOT removing required information.`;
 
-// Keep last 5 turns — enough for follow-up chains, minimal tokens
-const MAX_HISTORY_TURNS = 5;
+const MAX_HISTORY_TURNS = 3;
+// Max chars per history entry — keeps old answers from bloating the payload
+const MAX_ENTRY_CHARS = 280;
 
 export type StreamCallback = (chunk: string) => void;
+
+/** Trim history: last N turns, each entry capped at MAX_ENTRY_CHARS */
+function trimHistory(history: HistoryEntry[]): HistoryEntry[] {
+  return history.slice(-MAX_HISTORY_TURNS * 2).map(h => ({
+    role: h.role,
+    content: h.content.length > MAX_ENTRY_CHARS
+      ? h.content.slice(0, MAX_ENTRY_CHARS) + '…'
+      : h.content,
+  }));
+}
 
 export const generateInterviewSuggestions = async (
   transcript: string,
@@ -76,56 +87,72 @@ export const generateInterviewSuggestions = async (
   history: HistoryEntry[] = [],
   onStream?: StreamCallback
 ): Promise<string[]> => {
-  if (!transcript || transcript.trim().length < 10) return [];
+  if (!transcript || transcript.trim().length < 2) return [];
   if (!apiKey) return ['API key not found.', 'Please add it in Settings.'];
 
-  // Build compact, question-relevant candidate context
   const profile = cv && cv.length > 20 ? parseResume(cv) : null;
   const profileContext = profile ? buildRelevantContext(profile, transcript) : '';
-  const jobSnippet = job && job.length > 20 ? job.slice(0, 300) : '';
+  const jobSnippet = job && job.length > 20 ? job.slice(0, 200) : '';
 
   const contextBlock = (profileContext || jobSnippet)
-    ? `\n\n[CANDIDATE PROFILE]\n${profileContext || 'No resume provided.'}${jobSnippet ? `\n\n[TARGET ROLE]\n${jobSnippet}` : ''}`
+    ? `\n\n[CANDIDATE PROFILE]\n${profileContext || 'No resume provided.'}${jobSnippet ? `\n[TARGET ROLE] ${jobSnippet}` : ''}`
     : '';
 
   const systemContent = SYSTEM_PROMPT + contextBlock;
   const userMessage = transcript.trim();
-
-  // Trim history to last MAX_HISTORY_TURNS pairs
-  const recentHistory = history.slice(-MAX_HISTORY_TURNS * 2);
+  const recentHistory = trimHistory(history);
 
   try {
     if (provider === 'gemini') {
-      return await callGemini(apiKey, systemContent, userMessage, recentHistory);
+      return await callGemini(apiKey, systemContent, userMessage, recentHistory, onStream);
     }
 
     const baseURL = provider === 'openai'
       ? 'https://api.openai.com/v1'
       : 'https://api.groq.com/openai/v1';
 
-    const model = provider === 'openai' ? 'gpt-4o-mini' : 'llama-3.3-70b-versatile';
+    const model = provider === 'openai' ? 'gpt-4o-mini' : 'groq/compound-mini';
     const client = new OpenAI({ baseURL, apiKey, dangerouslyAllowBrowser: true });
 
-    const messages: OpenAI.Chat.ChatCompletionMessageParam[] = [
+    const buildMessages = (hist: HistoryEntry[]): OpenAI.Chat.ChatCompletionMessageParam[] => [
       { role: 'system', content: systemContent },
-      ...recentHistory,
+      ...hist,
       { role: 'user', content: userMessage },
     ];
 
-    if (onStream) {
-      return await streamOpenAI(client, model, messages, onStream);
-    }
+    const callOnce = async (hist: HistoryEntry[]) => {
+      const messages = buildMessages(hist);
+      if (onStream) return streamOpenAI(client, model, messages, onStream);
+      const response = await client.chat.completions.create({
+        model, messages, temperature: 0.65, max_tokens: 500,
+      });
+      const content = response.choices[0].message.content;
+      return content ? splitLines(content) : [];
+    };
 
-    const response = await client.chat.completions.create({
-      model,
-      messages,
-      temperature: 0.65,
-      max_tokens: 600,
-    });
+    const callWithRetry = async (hist: HistoryEntry[]): Promise<string[]> => {
+      try {
+        return await callOnce(hist);
+      } catch (err: any) {
+        const msg: string = err?.message || '';
+        // 413: retry without history
+        if (err?.status === 413 || /too large|entity/i.test(msg)) {
+          console.warn('Payload too large — retrying without history');
+          return await callOnce([]);
+        }
+        // 429 rate limit: wait suggested time then retry with no history
+        if (err?.status === 429 || /rate limit/i.test(msg)) {
+          const seconds = parseFloat(msg.match(/(\d+\.?\d*)s/)?.[1] || '10');
+          const wait = Math.min(seconds, 15) * 1000;
+          console.warn(`Rate limited — retrying in ${wait}ms`);
+          await new Promise(r => setTimeout(r, wait));
+          return await callOnce([]);
+        }
+        throw err;
+      }
+    };
 
-    const content = response.choices[0].message.content;
-    if (!content) return [];
-    return splitLines(content);
+    return await callWithRetry(recentHistory);
   } catch (error: any) {
     console.error('AI Error:', error);
     return [`Connection error: ${error?.message || 'Unknown error'}`];
@@ -161,29 +188,55 @@ async function callGemini(
   apiKey: string,
   systemPrompt: string,
   userMessage: string,
-  history: HistoryEntry[]
+  history: HistoryEntry[],
+  onStream?: StreamCallback
 ): Promise<string[]> {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`;
-
+  const model = 'gemini-2.5-flash-lite';
   const contents = [
     ...history.map(h => ({ role: h.role === 'assistant' ? 'model' : 'user', parts: [{ text: h.content }] })),
     { role: 'user', parts: [{ text: `${systemPrompt}\n\n${userMessage}` }] },
   ];
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents,
-      generationConfig: { temperature: 0.65, maxOutputTokens: 600 },
-    }),
+  const body = JSON.stringify({
+    contents,
+    generationConfig: { temperature: 0.65, maxOutputTokens: 500 },
   });
 
+  if (onStream) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`;
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.error?.message || `Gemini API error: ${res.status}`);
+    }
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    let full = '';
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() ?? ''; // keep incomplete last line in buffer
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        try {
+          const json = JSON.parse(line.slice(6));
+          const delta: string = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+          if (delta) { full += delta; onStream(delta); }
+        } catch { /* skip malformed */ }
+      }
+    }
+    return splitLines(full);
+  }
+
+  // Non-streaming fallback
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err?.error?.message || `Gemini API error: ${res.status}`);
   }
-
   const data = await res.json();
   const text: string = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
   return splitLines(text);

@@ -151,7 +151,7 @@ export function buildRelevantContext(profile: CandidateProfile, question: string
     parts.push(`Achievements: ${profile.achievements.slice(0, 2).join(' | ')}`);
   }
 
-  return parts.join('\n');
+  return parts.join('\n').slice(0, 600);
 }
 
 function addUnique(arr: string[], val: string) {
