@@ -9,7 +9,7 @@ interface Props {
 }
 
 const PROVIDERS: { id: AIProvider; label: string; placeholder: string }[] = [
-  { id: 'groq', label: 'Groq (Compound Mini)', placeholder: 'gsk_...' },
+  { id: 'groq', label: 'Groq (GPT OSS 20B)', placeholder: 'gsk_...' },
   { id: 'openai', label: 'OpenAI (GPT-4o mini)', placeholder: 'sk-...' },
   { id: 'gemini', label: 'Google Gemini (2.5 Flash Lite)', placeholder: 'AIza...' },
 ];

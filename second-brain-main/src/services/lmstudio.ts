@@ -111,7 +111,7 @@ export const generateInterviewSuggestions = async (
       ? 'https://api.openai.com/v1'
       : 'https://api.groq.com/openai/v1';
 
-    const model = provider === 'openai' ? 'gpt-4o-mini' : 'groq/compound-mini';
+    const model = provider === 'openai' ? 'gpt-4o-mini' : 'openai/gpt-oss-20b';
     const client = new OpenAI({ baseURL, apiKey, dangerouslyAllowBrowser: true });
 
     const buildMessages = (hist: HistoryEntry[]): OpenAI.Chat.ChatCompletionMessageParam[] => [
